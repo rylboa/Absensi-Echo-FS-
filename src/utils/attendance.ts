@@ -2,19 +2,14 @@ import {
   AttendanceRecord,
   ClockOverride,
   EmployeeProfile,
-  MeetingSessionState,
+  LiveMeetingSession,
   REQUIRED_WIFI_SSID,
   TimeWindowState,
+  VALIDATION_LIMITS,
   WifiSimulationMode,
 } from '../types/attendance';
 
-const PROFILE_KEY = 'echo_fs_employee_profile';
-const HISTORY_KEY = 'echo_fs_employee_history';
-const DAILY_ATTENDANCE_PREFIX = 'echo_fs_attendance_';
-const DAILY_MEETING_PREFIX = 'echo_fs_meeting_state_';
-export const CLOCK_OVERRIDE_KEY = 'echo_fs_admin_clock_override';
-export const WIFI_MODE_KEY = 'echo_fs_admin_wifi_mode';
-export const SYNC_CHANNEL_NAME = 'echo_fs_attendance_sync';
+const PROFILE_KEY_PREFIX = 'echo_fs_employee_profile_';
 
 const DAYS_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 const MONTHS_ID = [
@@ -34,6 +29,19 @@ const MONTHS_ID = [
 
 function pad2(num: number): string {
   return String(num).padStart(2, '0');
+}
+
+export function sessionToClockOverride(
+  session: LiveMeetingSession | null
+): ClockOverride | null {
+  if (!session || !session.clockOverrideActive) return null;
+  return {
+    hours: session.clockOverrideHours,
+    minutes: session.clockOverrideMinutes,
+    seconds: session.clockOverrideSeconds,
+    setAtMs: session.clockOverrideSetAtMs,
+    label: session.clockOverrideLabel || `${pad2(session.clockOverrideHours)}.${pad2(session.clockOverrideMinutes)}`,
+  };
 }
 
 export function getEffectiveNow(override: ClockOverride | null): Date {
@@ -57,10 +65,6 @@ export function getCompactDateKey(date: Date = new Date()): string {
   const m = pad2(date.getMonth() + 1);
   const d = pad2(date.getDate());
   return `${y}${m}${d}`;
-}
-
-export function getDailyAttendanceStorageKey(dateKey: string): string {
-  return `${DAILY_ATTENDANCE_PREFIX}${dateKey}`;
 }
 
 export function formatIndonesianDate(date: Date): string {
@@ -91,7 +95,7 @@ export interface WindowEvaluation {
 }
 
 /**
- * Aturan Jam Meeting Pagi Echo F/S (pakai jam HP / Admin):
+ * Aturan Jam Meeting Pagi Echo F/S:
  * - Sebelum 05.50: Belum Dibuka!
  * - 05.50 - 06.10: HADIR
  * - 06.10 - 07.00: TERLAMBAT
@@ -142,21 +146,28 @@ export function generateQrToken(date: Date = new Date()): string {
 }
 
 export function isValidEchoQr(rawValue: string): boolean {
-  const cleaned = rawValue.trim();
-  return cleaned.startsWith('ECHO-') && cleaned.length >= 8;
+  const cleaned = rawValue.trim().toUpperCase();
+  return (
+    cleaned.length <= VALIDATION_LIMITS.MAX_QR_LENGTH &&
+    VALIDATION_LIMITS.QR_TOKEN_REGEX.test(cleaned)
+  );
 }
 
-export function loadEmployeeProfile(): EmployeeProfile | null {
+export function sanitizeField(value: string, maxLength: number): string {
+  return value.trim().slice(0, maxLength);
+}
+
+export function loadCachedEmployeeProfile(uid: string): EmployeeProfile | null {
   try {
-    const raw = localStorage.getItem(PROFILE_KEY);
+    const raw = localStorage.getItem(`${PROFILE_KEY_PREFIX}${uid}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<EmployeeProfile> & { role?: string };
-    const jabatan = parsed.jabatan ?? parsed.role;
-    if (!parsed.nama || !parsed.departemen || !jabatan) return null;
+    const parsed = JSON.parse(raw) as Partial<EmployeeProfile>;
+    if (!parsed.nama || !parsed.departemen || !parsed.jabatan) return null;
     return {
+      uid,
       nama: parsed.nama,
       departemen: parsed.departemen,
-      jabatan,
+      jabatan: parsed.jabatan,
       savedAt: parsed.savedAt || new Date().toISOString(),
     };
   } catch {
@@ -164,140 +175,20 @@ export function loadEmployeeProfile(): EmployeeProfile | null {
   }
 }
 
-export function saveEmployeeProfile(profile: EmployeeProfile): void {
-  localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
-}
-
-export function clearEmployeeProfile(): void {
-  localStorage.removeItem(PROFILE_KEY);
-}
-
-function normalizeAttendanceRecords(rawList: unknown): AttendanceRecord[] {
-  if (!Array.isArray(rawList)) return [];
-  return rawList.map((item) => {
-    const rec = item as Partial<AttendanceRecord> & { role?: string };
-    return {
-      id: rec.id ?? '',
-      tanggal: rec.tanggal ?? '',
-      jam: rec.jam ?? '',
-      nama: rec.nama ?? '',
-      departemen: rec.departemen ?? '',
-      jabatan: rec.jabatan ?? rec.role ?? '',
-      status: rec.status === 'TERLAMBAT' ? 'TERLAMBAT' : 'HADIR',
-      qrCode: rec.qrCode ?? '',
-      timestampMs: rec.timestampMs ?? 0,
-    };
-  });
-}
-
-export function loadEmployeeHistory(): AttendanceRecord[] {
+export function saveCachedEmployeeProfile(uid: string, profile: EmployeeProfile): void {
   try {
-    const raw = localStorage.getItem(HISTORY_KEY);
-    if (!raw) return [];
-    return normalizeAttendanceRecords(JSON.parse(raw));
+    localStorage.setItem(`${PROFILE_KEY_PREFIX}${uid}`, JSON.stringify(profile));
   } catch {
-    return [];
+    // Ignore localStorage quota issues
   }
 }
 
-export function saveEmployeeHistory(records: AttendanceRecord[]): void {
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(records));
-}
-
-export function loadDailyAttendance(dateKey: string): AttendanceRecord[] {
+export function clearCachedEmployeeProfile(uid: string): void {
   try {
-    const raw = localStorage.getItem(getDailyAttendanceStorageKey(dateKey));
-    if (!raw) return [];
-    return normalizeAttendanceRecords(JSON.parse(raw));
+    localStorage.removeItem(`${PROFILE_KEY_PREFIX}${uid}`);
   } catch {
-    return [];
+    // Ignore localStorage errors
   }
-}
-
-export function saveDailyAttendance(dateKey: string, records: AttendanceRecord[]): void {
-  localStorage.setItem(getDailyAttendanceStorageKey(dateKey), JSON.stringify(records));
-  broadcastAttendanceSync();
-}
-
-export function clearDailyAttendance(dateKey: string): void {
-  localStorage.removeItem(getDailyAttendanceStorageKey(dateKey));
-  broadcastAttendanceSync();
-}
-
-export function loadMeetingState(dateKey: string): MeetingSessionState {
-  try {
-    const raw = localStorage.getItem(`${DAILY_MEETING_PREFIX}${dateKey}`);
-    if (!raw) return { status: 'SIAP' };
-    const parsed = JSON.parse(raw) as MeetingSessionState;
-    if (parsed.status === 'SIAP' || parsed.status === 'BERLANGSUNG' || parsed.status === 'SELESAI') {
-      return parsed;
-    }
-    return { status: 'SIAP' };
-  } catch {
-    return { status: 'SIAP' };
-  }
-}
-
-export function saveMeetingState(dateKey: string, state: MeetingSessionState): void {
-  localStorage.setItem(`${DAILY_MEETING_PREFIX}${dateKey}`, JSON.stringify(state));
-}
-
-export function broadcastAttendanceSync(): void {
-  try {
-    if (typeof BroadcastChannel !== 'undefined') {
-      const channel = new BroadcastChannel(SYNC_CHANNEL_NAME);
-      channel.postMessage({ type: 'ATTENDANCE_UPDATED', at: Date.now() });
-      channel.close();
-    }
-  } catch {
-    // Ignore BroadcastChannel errors in restricted contexts
-  }
-}
-
-export function loadClockOverride(): ClockOverride | null {
-  try {
-    const raw = localStorage.getItem(CLOCK_OVERRIDE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ClockOverride>;
-    if (
-      typeof parsed.hours !== 'number' ||
-      typeof parsed.minutes !== 'number' ||
-      typeof parsed.seconds !== 'number' ||
-      typeof parsed.setAtMs !== 'number' ||
-      typeof parsed.label !== 'string'
-    ) {
-      return null;
-    }
-    return parsed as ClockOverride;
-  } catch {
-    return null;
-  }
-}
-
-export function saveClockOverride(override: ClockOverride | null): void {
-  if (override === null) {
-    localStorage.removeItem(CLOCK_OVERRIDE_KEY);
-  } else {
-    localStorage.setItem(CLOCK_OVERRIDE_KEY, JSON.stringify(override));
-  }
-  broadcastAttendanceSync();
-}
-
-export function loadWifiMode(): WifiSimulationMode {
-  try {
-    const raw = localStorage.getItem(WIFI_MODE_KEY);
-    if (raw === 'CONNECTED_ONWJ' || raw === 'WRONG_WIFI' || raw === 'AUTO') {
-      return raw;
-    }
-    return 'AUTO';
-  } catch {
-    return 'AUTO';
-  }
-}
-
-export function saveWifiMode(mode: WifiSimulationMode): void {
-  localStorage.setItem(WIFI_MODE_KEY, mode);
-  broadcastAttendanceSync();
 }
 
 interface NetworkInformationLike {

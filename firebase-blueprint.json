@@ -1,0 +1,284 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized web dashboard administrator account",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the admin user"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200,
+          "description": "Verified Google email address of the admin"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Admin role marker"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted"
+        }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "EmployeeProfile": {
+      "title": "EmployeeProfile",
+      "description": "Registered employee identity profile bound to authenticated user UID",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the employee"
+        },
+        "nama": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Full name of the employee"
+        },
+        "departemen": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Employee department"
+        },
+        "jabatan": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Employee job title"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of first registration"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest profile update"
+        }
+      },
+      "required": ["uid", "nama", "departemen", "jabatan", "createdAt", "updatedAt"]
+    },
+    "MeetingSession": {
+      "title": "MeetingSession",
+      "description": "Live meeting configuration, active 5-second QR token, and Admin simulation settings",
+      "type": "object",
+      "properties": {
+        "sessionDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Active meeting date in YYYY-MM-DD format"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["SIAP", "BERLANGSUNG", "SELESAI"],
+          "description": "Current meeting lifecycle state"
+        },
+        "activeQrToken": {
+          "type": "string",
+          "minLength": 19,
+          "maxLength": 32,
+          "pattern": "^ECHO-[0-9]{8}-[A-Z0-9]{6}$",
+          "description": "Current rotating QR token displayed on Admin web dashboard"
+        },
+        "previousQrToken": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Immediate previous QR token to tolerate 5-second scan boundary latency"
+        },
+        "qrUpdatedAtMs": {
+          "type": "number",
+          "description": "Epoch milliseconds when QR token was last rotated"
+        },
+        "startedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "description": "HH:MM:SS string when meeting started"
+        },
+        "endedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "description": "HH:MM:SS string when meeting ended"
+        },
+        "clockOverrideActive": {
+          "type": "boolean",
+          "description": "Whether Admin clock simulation is active"
+        },
+        "clockOverrideHours": {
+          "type": "integer",
+          "description": "Simulated hour (0-23)"
+        },
+        "clockOverrideMinutes": {
+          "type": "integer",
+          "description": "Simulated minute (0-59)"
+        },
+        "clockOverrideSeconds": {
+          "type": "integer",
+          "description": "Simulated second (0-59)"
+        },
+        "clockOverrideSetAtMs": {
+          "type": "number",
+          "description": "Epoch ms when Admin clock override was applied"
+        },
+        "clockOverrideLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "description": "Display label for simulated clock"
+        },
+        "wifiMode": {
+          "type": "string",
+          "enum": ["AUTO", "CONNECTED_ONWJ", "WRONG_WIFI"],
+          "description": "Admin Wi-Fi requirement simulation mode"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who last updated the meeting session"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last session update"
+        }
+      },
+      "required": [
+        "sessionDate",
+        "status",
+        "activeQrToken",
+        "previousQrToken",
+        "qrUpdatedAtMs",
+        "startedAt",
+        "endedAt",
+        "clockOverrideActive",
+        "clockOverrideHours",
+        "clockOverrideMinutes",
+        "clockOverrideSeconds",
+        "clockOverrideSetAtMs",
+        "clockOverrideLabel",
+        "wifiMode",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Immutable daily employee attendance check-in record",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the checking-in employee"
+        },
+        "tanggal": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Attendance date in YYYY-MM-DD format"
+        },
+        "jam": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 8,
+          "pattern": "^[0-9]{2}:[0-9]{2}:[0-9]{2}$",
+          "description": "Attendance time in HH:MM:SS format"
+        },
+        "nama": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Employee full name at check-in time"
+        },
+        "departemen": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Employee department at check-in time"
+        },
+        "jabatan": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Employee job title at check-in time"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["HADIR", "TERLAMBAT"],
+          "description": "Attendance punctuality status"
+        },
+        "qrCode": {
+          "type": "string",
+          "minLength": 19,
+          "maxLength": 32,
+          "pattern": "^ECHO-[0-9]{8}-[A-Z0-9]{6}$",
+          "description": "Scanned ECHO QR code token"
+        },
+        "timestampMs": {
+          "type": "number",
+          "description": "Epoch ms timestamp for client-side chronological sorting"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of check-in creation"
+        }
+      },
+      "required": [
+        "uid",
+        "tanggal",
+        "jam",
+        "nama",
+        "departemen",
+        "jabatan",
+        "status",
+        "qrCode",
+        "timestampMs",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized admin accounts for the Web Admin Dashboard"
+    },
+    "/employees/{userId}": {
+      "schema": { "$ref": "#/entities/EmployeeProfile" },
+      "description": "Private employee profile documents keyed by Auth UID"
+    },
+    "/meeting_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/MeetingSession" },
+      "description": "Live meeting state and 5-second QR token (active doc: current)"
+    },
+    "/attendance/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Daily employee attendance records keyed by {tanggal}_{uid}"
+    }
+  }
+}

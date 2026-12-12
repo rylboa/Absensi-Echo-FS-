@@ -1,0 +1,270 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Helpers
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'rylboa@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        isBootstrappedAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidAdminUser(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'createdAt']) &&
+        data.uid is string && data.uid == adminId &&
+        data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.role is string && data.role == 'admin' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEmployee(data, userId) {
+      return data.keys().hasAll(['uid', 'nama', 'departemen', 'jabatan', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'nama', 'departemen', 'jabatan', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId &&
+        data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 100 &&
+        data.departemen is string && data.departemen.size() >= 1 && data.departemen.size() <= 100 &&
+        data.jabatan is string && data.jabatan.size() >= 1 && data.jabatan.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMeetingSession(data) {
+      return data.keys().hasAll([
+          'sessionDate',
+          'status',
+          'activeQrToken',
+          'previousQrToken',
+          'qrUpdatedAtMs',
+          'startedAt',
+          'endedAt',
+          'clockOverrideActive',
+          'clockOverrideHours',
+          'clockOverrideMinutes',
+          'clockOverrideSeconds',
+          'clockOverrideSetAtMs',
+          'clockOverrideLabel',
+          'wifiMode',
+          'updatedBy',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionDate',
+          'status',
+          'activeQrToken',
+          'previousQrToken',
+          'qrUpdatedAtMs',
+          'startedAt',
+          'endedAt',
+          'clockOverrideActive',
+          'clockOverrideHours',
+          'clockOverrideMinutes',
+          'clockOverrideSeconds',
+          'clockOverrideSetAtMs',
+          'clockOverrideLabel',
+          'wifiMode',
+          'updatedBy',
+          'updatedAt'
+        ]) &&
+        data.sessionDate is string && data.sessionDate.size() == 10 &&
+        data.sessionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.status is string && data.status in ['SIAP', 'BERLANGSUNG', 'SELESAI'] &&
+        data.activeQrToken is string && data.activeQrToken.size() >= 19 && data.activeQrToken.size() <= 32 &&
+        data.activeQrToken.matches('^ECHO-[0-9]{8}-[A-Z0-9]{6}$') &&
+        data.previousQrToken is string && data.previousQrToken.size() <= 32 &&
+        (data.previousQrToken == '' || data.previousQrToken.matches('^ECHO-[0-9]{8}-[A-Z0-9]{6}$')) &&
+        (data.qrUpdatedAtMs is int || data.qrUpdatedAtMs is float) && data.qrUpdatedAtMs >= 0 &&
+        data.startedAt is string && data.startedAt.size() <= 20 &&
+        data.endedAt is string && data.endedAt.size() <= 20 &&
+        data.clockOverrideActive is bool &&
+        data.clockOverrideHours is int && data.clockOverrideHours >= 0 && data.clockOverrideHours <= 23 &&
+        data.clockOverrideMinutes is int && data.clockOverrideMinutes >= 0 && data.clockOverrideMinutes <= 59 &&
+        data.clockOverrideSeconds is int && data.clockOverrideSeconds >= 0 && data.clockOverrideSeconds <= 59 &&
+        (data.clockOverrideSetAtMs is int || data.clockOverrideSetAtMs is float) && data.clockOverrideSetAtMs >= 0 &&
+        data.clockOverrideLabel is string && data.clockOverrideLabel.size() <= 20 &&
+        data.wifiMode is string && data.wifiMode in ['AUTO', 'CONNECTED_ONWJ', 'WRONG_WIFI'] &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedBy.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.keys().hasAll([
+          'uid',
+          'tanggal',
+          'jam',
+          'nama',
+          'departemen',
+          'jabatan',
+          'status',
+          'qrCode',
+          'timestampMs',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'tanggal',
+          'jam',
+          'nama',
+          'departemen',
+          'jabatan',
+          'status',
+          'qrCode',
+          'timestampMs',
+          'createdAt'
+        ]) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.tanggal is string && data.tanggal.size() == 10 &&
+        data.tanggal.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.jam is string && data.jam.size() == 8 &&
+        data.jam.matches('^[0-9]{2}:[0-9]{2}:[0-9]{2}$') &&
+        data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 100 &&
+        data.departemen is string && data.departemen.size() >= 1 && data.departemen.size() <= 100 &&
+        data.jabatan is string && data.jabatan.size() >= 1 && data.jabatan.size() <= 100 &&
+        data.status is string && data.status in ['HADIR', 'TERLAMBAT'] &&
+        data.qrCode is string && data.qrCode.size() >= 19 && data.qrCode.size() <= 32 &&
+        data.qrCode.matches('^ECHO-[0-9]{8}-[A-Z0-9]{6}$') &&
+        (data.timestampMs is int || data.timestampMs is float) && data.timestampMs >= 0 &&
+        data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Admins Collection
+    // ---------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming(), adminId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    // ---------------------------------------------------------
+    // Employees Collection (PII isolated per user)
+    // ---------------------------------------------------------
+    match /employees/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidId(userId) &&
+        isValidEmployee(incoming(), userId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) && isValidId(userId) &&
+        isValidEmployee(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'departemen', 'jabatan', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // ---------------------------------------------------------
+    // Meeting Sessions Collection (Live config doc: current)
+    // ---------------------------------------------------------
+    match /meeting_sessions/{sessionId} {
+      allow get: if isVerifiedUser() && isValidId(sessionId) && sessionId == 'current';
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(sessionId) && sessionId == 'current' &&
+        isValidMeetingSession(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(sessionId) && sessionId == 'current' &&
+        isValidMeetingSession(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'sessionDate',
+          'status',
+          'activeQrToken',
+          'previousQrToken',
+          'qrUpdatedAtMs',
+          'startedAt',
+          'endedAt',
+          'clockOverrideActive',
+          'clockOverrideHours',
+          'clockOverrideMinutes',
+          'clockOverrideSeconds',
+          'clockOverrideSetAtMs',
+          'clockOverrideLabel',
+          'wifiMode',
+          'updatedBy',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(sessionId) && sessionId == 'current';
+    }
+
+    // ---------------------------------------------------------
+    // Attendance Collection (Keyed by {tanggal}_{uid})
+    // ---------------------------------------------------------
+    match /attendance/{recordId} {
+      allow get: if isVerifiedUser() && isValidId(recordId) &&
+        (isAdmin() || existing().uid == request.auth.uid);
+      allow list: if isVerifiedUser() &&
+        (isAdmin() || existing().uid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(recordId) &&
+        isValidAttendanceRecord(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        recordId == (incoming().tanggal + '_' + request.auth.uid) &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/employees/$(request.auth.uid));
+      allow update: if isAdmin() && isValidId(recordId) &&
+        isValidAttendanceRecord(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().tanggal == existing().tanggal &&
+        incoming().jam == existing().jam &&
+        incoming().qrCode == existing().qrCode &&
+        incoming().timestampMs == existing().timestampMs &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    // ---------------------------------------------------------
+    // Connection Health Check Document
+    // ---------------------------------------------------------
+    match /test/{docId} {
+      allow get: if isSignedIn() && docId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

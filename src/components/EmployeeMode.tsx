@@ -4,7 +4,9 @@ import {
   Building2,
   CheckCircle2,
   Clock,
+  Edit3,
   History,
+  LogIn,
   LogOut,
   QrCode,
   UserCheck,
@@ -12,15 +14,16 @@ import {
   WifiOff,
   XCircle,
 } from 'lucide-react';
+import { FirebaseAuthState } from '../hooks/useFirebaseAuth';
 import {
   AttendanceRecord,
-  ClockOverride,
   EmployeeProfile,
+  LiveMeetingSession,
   REQUIRED_WIFI_SSID,
-  WifiSimulationMode,
+  VALIDATION_LIMITS,
 } from '../types/attendance';
 import {
-  clearEmployeeProfile,
+  clearCachedEmployeeProfile,
   evaluateAttendanceWindow,
   evaluateWifiRequirement,
   formatIndonesianDate,
@@ -29,13 +32,18 @@ import {
   getEffectiveNow,
   getTodayDateKey,
   isValidEchoQr,
-  loadDailyAttendance,
-  loadEmployeeHistory,
-  loadEmployeeProfile,
-  saveDailyAttendance,
-  saveEmployeeHistory,
-  saveEmployeeProfile,
+  loadCachedEmployeeProfile,
+  sanitizeField,
+  saveCachedEmployeeProfile,
+  sessionToClockOverride,
 } from '../utils/attendance';
+import {
+  fetchEmployeeProfileFromFirestore,
+  saveEmployeeProfileToFirestore,
+  submitEmployeeAttendanceToFirestore,
+  subscribeEmployeeAttendance,
+  subscribeMeetingSession,
+} from '../utils/firestoreAttendance';
 import {
   NativeWifiInfo,
   fetchNativeWifiInfo,
@@ -46,30 +54,41 @@ import {
 import { QrScannerModal } from './QrScannerModal';
 
 interface EmployeeModeProps {
-  clockOverride: ClockOverride | null;
-  wifiMode: WifiSimulationMode;
+  authState: FirebaseAuthState;
 }
 
-export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiMode }) => {
-  const [profile, setProfile] = useState<EmployeeProfile | null>(() => loadEmployeeProfile());
-  const [history, setHistory] = useState<AttendanceRecord[]>(() => loadEmployeeHistory());
+export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
+  const { user, authReady, authError, signingIn, loginWithGoogle, logoutGoogle } = authState;
 
-  // Login form states (kosong agar diisi manual)
+  const [profile, setProfile] = useState<EmployeeProfile | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const [liveSession, setLiveSession] = useState<LiveMeetingSession | null>(null);
+  const [history, setHistory] = useState<AttendanceRecord[]>([]);
+
+  // Login / Profile form states (kosong agar diisi manual)
   const [nama, setNama] = useState('');
   const [departemen, setDepartemen] = useState('');
   const [jabatan, setJabatan] = useState('');
   const [loginError, setLoginError] = useState('');
 
   // Clock & scanner states
+  const clockOverride = useMemo(() => sessionToClockOverride(liveSession), [liveSession]);
+  const wifiMode = liveSession?.wifiMode ?? 'AUTO';
+
   const [now, setNow] = useState<Date>(() => getEffectiveNow(clockOverride));
   const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [isSubmittingScan, setIsSubmittingScan] = useState(false);
   const [scanFeedback, setScanFeedback] = useState<{
     type: 'error' | 'warning';
     title: string;
     message: string;
   } | null>(null);
   const [latestResult, setLatestResult] = useState<AttendanceRecord | null>(null);
-  const [confirmLogout, setConfirmLogout] = useState(false);
+  const [showLogoutOptions, setShowLogoutOptions] = useState(false);
+
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -77,6 +96,65 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
   const [nativeWifi, setNativeWifi] = useState<NativeWifiInfo | null>(null);
   const isNative = useMemo(() => isNativeAndroidApp(), []);
 
+  // Load employee profile from cache + Firestore once authenticated
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setProfile(null);
+      setProfileLoaded(true);
+      setHistory([]);
+      setLiveSession(null);
+      setLatestResult(null);
+      return;
+    }
+
+    let active = true;
+    const cached = loadCachedEmployeeProfile(user.uid);
+    if (cached) {
+      setProfile(cached);
+    }
+    setProfileLoaded(false);
+
+    fetchEmployeeProfileFromFirestore(user.uid)
+      .then((remoteProfile) => {
+        if (!active) return;
+        if (remoteProfile) {
+          setProfile(remoteProfile);
+          saveCachedEmployeeProfile(user.uid, remoteProfile);
+        } else {
+          setProfile(null);
+          clearCachedEmployeeProfile(user.uid);
+        }
+        setProfileLoaded(true);
+      })
+      .catch(() => {
+        if (active) {
+          setProfileLoaded(true);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, user]);
+
+  // Subscribe to real-time meeting session & employee attendance once signed in
+  const uid = user?.uid ?? '';
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const unsubSession = subscribeMeetingSession((session) => {
+      setLiveSession(session);
+    });
+    const unsubHistory = subscribeEmployeeAttendance(uid, (records) => {
+      setHistory(records);
+    });
+    return () => {
+      unsubSession();
+      unsubHistory();
+    };
+  }, [authReady, uid]);
+
+  // Real-time clock ticker following Admin clockOverride
   useEffect(() => {
     setNow(getEffectiveNow(clockOverride));
     const interval = setInterval(() => {
@@ -85,6 +163,7 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
     return () => clearInterval(interval);
   }, [clockOverride]);
 
+  // Browser connectivity listener
   useEffect(() => {
     const updateOnline = () => setIsOnline(navigator.onLine);
     window.addEventListener('online', updateOnline);
@@ -92,7 +171,10 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
 
     const navConn = (
       navigator as Navigator & {
-        connection?: { addEventListener?: (t: string, cb: () => void) => void; removeEventListener?: (t: string, cb: () => void) => void };
+        connection?: {
+          addEventListener?: (t: string, cb: () => void) => void;
+          removeEventListener?: (t: string, cb: () => void) => void;
+        };
       }
     ).connection;
     navConn?.addEventListener?.('change', updateOnline);
@@ -104,6 +186,7 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
     };
   }, []);
 
+  // Native Android Wi-Fi SSID polling
   const refreshNativeWifi = async () => {
     if (!isNative) return;
     try {
@@ -137,59 +220,75 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
     [wifiMode, isOnline, userConfirmedWifi, nativeWifi]
   );
 
-  // Check if current profile already has an attendance record for today
   const todayRecord = useMemo(() => {
     if (!profile) return null;
-    if (latestResult && latestResult.tanggal === todayKey && latestResult.nama === profile.nama) {
+    if (latestResult && latestResult.tanggal === todayKey) {
       return latestResult;
     }
-    return (
-      history.find(
-        (item) =>
-          item.tanggal === todayKey &&
-          item.nama.toLowerCase() === profile.nama.toLowerCase() &&
-          item.departemen === profile.departemen
-      ) ?? null
-    );
+    return history.find((item) => item.tanggal === todayKey) ?? null;
   }, [history, latestResult, profile, todayKey]);
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handleProfileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedName = nama.trim();
-    const trimmedDepartemen = departemen.trim();
-    const trimmedJabatan = jabatan.trim();
+    if (!user) return;
+
+    const trimmedName = sanitizeField(nama, VALIDATION_LIMITS.MAX_NAME_LENGTH);
+    const trimmedDepartemen = sanitizeField(departemen, VALIDATION_LIMITS.MAX_DEPT_LENGTH);
+    const trimmedJabatan = sanitizeField(jabatan, VALIDATION_LIMITS.MAX_ROLE_LENGTH);
 
     if (!trimmedName || !trimmedDepartemen || !trimmedJabatan) {
       setLoginError('Nama, Departemen, dan Jabatan wajib diisi.');
       return;
     }
 
-    const nextProfile: EmployeeProfile = {
-      nama: trimmedName,
-      departemen: trimmedDepartemen,
-      jabatan: trimmedJabatan,
-      savedAt: new Date().toISOString(),
-    };
-    saveEmployeeProfile(nextProfile);
-    setProfile(nextProfile);
+    setSavingProfile(true);
     setLoginError('');
-    setScanFeedback(null);
+    try {
+      const saved = await saveEmployeeProfileToFirestore(user.uid, {
+        nama: trimmedName,
+        departemen: trimmedDepartemen,
+        jabatan: trimmedJabatan,
+      });
+      saveCachedEmployeeProfile(user.uid, saved);
+      setProfile(saved);
+      setIsEditingProfile(false);
+      setScanFeedback(null);
+    } catch {
+      setLoginError('Gagal menyimpan data ke database. Periksa koneksi internet dan coba lagi.');
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
-  const handleLogout = () => {
-    clearEmployeeProfile();
+  const handleEditProfileStart = () => {
+    if (!profile) return;
+    setNama(profile.nama);
+    setDepartemen(profile.departemen);
+    setJabatan(profile.jabatan);
+    setIsEditingProfile(true);
+    setShowLogoutOptions(false);
+  };
+
+  const handleFullLogout = async () => {
+    if (user) {
+      clearCachedEmployeeProfile(user.uid);
+    }
     setProfile(null);
+    setIsEditingProfile(false);
     setNama('');
     setDepartemen('');
     setJabatan('');
     setLatestResult(null);
     setScanFeedback(null);
-    setConfirmLogout(false);
+    setShowLogoutOptions(false);
+    await logoutGoogle();
   };
 
-  const handleQrDetected = (qrValue: string) => {
+  const handleQrDetected = async (rawQrValue: string) => {
     setIsScannerOpen(false);
-    if (!profile) return;
+    if (!profile || !user || isSubmittingScan) return;
+
+    const qrValue = rawQrValue.trim().toUpperCase();
 
     const currentWifiEval = evaluateWifiRequirement(
       wifiMode,
@@ -210,17 +309,46 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
     const currentDateKey = getTodayDateKey(currentNow);
     const currentJam = formatTimeHHMMSS(currentNow);
 
-    // 1. Validasi QR: harus diawali "ECHO-"
+    // 1. Validasi format QR
     if (!isValidEchoQr(qrValue)) {
       setScanFeedback({
         type: 'error',
         title: 'QR Code Tidak Valid',
-        message: `Kode "${qrValue}" tidak dikenali. Pastikan Anda scan QR Code resmi Meeting Pagi yang diawali ECHO-.`,
+        message: `Kode "${rawQrValue}" tidak dikenali. Pastikan Anda scan QR Code resmi Meeting Pagi yang diawali ECHO-.`,
       });
       return;
     }
 
-    // 2. Validasi Jam (pakai jam HP)
+    // 2. Validasi sesi meeting live dari Admin
+    if (liveSession?.status === 'SELESAI') {
+      setScanFeedback({
+        type: 'error',
+        title: 'Meeting Telah Ditutup',
+        message: 'Sesi Meeting Pagi hari ini sudah ditutup oleh Admin.',
+      });
+      return;
+    }
+
+    if (
+      liveSession &&
+      liveSession.sessionDate === currentDateKey &&
+      liveSession.activeQrToken
+    ) {
+      const matchesCurrent = qrValue === liveSession.activeQrToken;
+      const matchesPrevious =
+        liveSession.previousQrToken !== '' && qrValue === liveSession.previousQrToken;
+      if (!matchesCurrent && !matchesPrevious) {
+        setScanFeedback({
+          type: 'error',
+          title: 'Kode QR Kedaluwarsa',
+          message:
+            'Kode QR pada layar Admin diperbarui setiap 5 detik. Silakan scan atau salin kode terbaru yang tampil di layar Admin.',
+        });
+        return;
+      }
+    }
+
+    // 3. Validasi Jam Meeting
     const evaluation = evaluateAttendanceWindow(currentNow);
 
     if (evaluation.state === 'BELUM_DIBUKA') {
@@ -241,14 +369,8 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
       return;
     }
 
-    // 3. Cegah duplikasi absen hari yang sama untuk karyawan yang sama
-    const existingToday = history.find(
-      (item) =>
-        item.tanggal === currentDateKey &&
-        item.nama.toLowerCase() === profile.nama.toLowerCase() &&
-        item.departemen === profile.departemen
-    );
-
+    // 4. Cegah duplikasi absen hari yang sama
+    const existingToday = history.find((item) => item.tanggal === currentDateKey);
     if (existingToday) {
       setLatestResult(existingToday);
       setScanFeedback({
@@ -259,49 +381,71 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
       return;
     }
 
-    const newRecord: AttendanceRecord = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      tanggal: currentDateKey,
-      jam: currentJam,
-      nama: profile.nama,
-      departemen: profile.departemen,
-      jabatan: profile.jabatan,
-      status: evaluation.state,
-      qrCode: qrValue.trim(),
-      timestampMs: currentNow.getTime(),
-    };
+    setIsSubmittingScan(true);
+    try {
+      const result = await submitEmployeeAttendanceToFirestore(user.uid, {
+        tanggal: currentDateKey,
+        jam: currentJam,
+        nama: profile.nama,
+        departemen: profile.departemen,
+        jabatan: profile.jabatan,
+        status: evaluation.state,
+        qrCode: qrValue,
+        timestampMs: currentNow.getTime(),
+      });
 
-    const updatedHistory = [newRecord, ...history];
-    saveEmployeeHistory(updatedHistory);
-    setHistory(updatedHistory);
-
-    const dailyRecords = loadDailyAttendance(currentDateKey);
-    saveDailyAttendance(currentDateKey, [newRecord, ...dailyRecords]);
-
-    setLatestResult(newRecord);
-    setScanFeedback(null);
+      setLatestResult(result.record);
+      if (!result.created) {
+        setScanFeedback({
+          type: 'warning',
+          title: 'Sudah Absen Hari Ini',
+          message: `Anda sudah tercatat ${result.record.status} hari ini pada pukul ${result.record.jam}.`,
+        });
+      } else {
+        setScanFeedback(null);
+      }
+    } catch {
+      setScanFeedback({
+        type: 'error',
+        title: 'Gagal Mengirim Absensi',
+        message: 'Tidak dapat menyimpan absensi ke server. Periksa koneksi Wi-Fi dan coba scan ulang.',
+      });
+    } finally {
+      setIsSubmittingScan(false);
+    }
   };
 
   // -------------------------
-  // HALAMAN LOGIN PERTAMA KALI
+  // LOADING STATE
   // -------------------------
-  if (!profile) {
+  if (!authReady || (user && !profileLoaded && !profile)) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-16 text-center space-y-3">
+        <div className="w-9 h-9 mx-auto rounded-full border-2 border-sky-400 border-t-transparent animate-spin" />
+        <p className="text-sm text-slate-300">Menghubungkan ke server absensi realtime...</p>
+      </div>
+    );
+  }
+
+  // -------------------------
+  // GOOGLE SIGN-IN GATE (KARYAWAN)
+  // -------------------------
+  if (!user) {
     return (
       <div className="mx-auto max-w-5xl px-4 sm:px-6 py-6 sm:py-10">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          {/* Info Panel (Left on Desktop, compact top summary on mobile) */}
-          <div className="lg:col-span-5 bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
+          <div className="lg:col-span-6 bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
             <div className="space-y-4">
               <div className="flex items-center gap-2 text-xs font-medium text-sky-400">
                 <Building2 className="w-4 h-4 shrink-0" />
-                <span>Echo F/S · Absensi Karyawan</span>
+                <span>Echo F/S · Absensi Karyawan Realtime</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight leading-tight text-balance">
-                Masuk Sekali untuk Absensi Meeting Pagi
+                Masuk untuk Absensi Meeting Pagi
               </h1>
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-                Data profil Anda tersimpan otomatis di perangkat ini sehingga Anda tidak perlu
-                login ulang setiap pagi.
+                Masuk menggunakan akun Google Anda agar data absensi tersinkronisasi secara
+                realtime ke layar Admin dan riwayat kehadiran Anda tetap aman.
               </p>
             </div>
 
@@ -321,23 +465,100 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
                   </span>
                 </div>
                 <div className="flex items-center justify-between py-2">
-                  <span className="text-slate-300">Absensi Ditutup</span>
-                  <span className="font-mono tabular-nums font-semibold text-rose-400">
-                    07.00
-                  </span>
+                  <span className="text-slate-300">Wi-Fi Wajib</span>
+                  <span className="font-mono font-semibold text-sky-300">{REQUIRED_WIFI_SSID}</span>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Login Form Card */}
+          <div className="lg:col-span-6 bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 sm:p-8 flex flex-col justify-center space-y-6">
+            <div className="space-y-2">
+              <h2 className="text-xl font-bold text-white">Autentikasi Karyawan</h2>
+              <p className="text-sm text-slate-400 leading-relaxed">
+                Login Google hanya dilakukan sekali di HP ini sebelum mengisi Nama, Departemen, dan
+                Jabatan Anda.
+              </p>
+            </div>
+
+            {authError && (
+              <p className="text-sm text-rose-400 font-medium" role="alert">
+                {authError}
+              </p>
+            )}
+
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={loginWithGoogle}
+              className="w-full min-h-[54px] px-6 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 font-bold text-base flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <LogIn className="w-5 h-5" />
+              <span>{signingIn ? 'Menghubungkan Google...' : 'Masuk dengan Google'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // -------------------------
+  // HALAMAN ISI / UBAH DATA DIRI KARYAWAN
+  // -------------------------
+  if (!profile || isEditingProfile) {
+    return (
+      <div className="mx-auto max-w-5xl px-4 sm:px-6 py-6 sm:py-10">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          <div className="lg:col-span-5 bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
+            <div className="space-y-4">
+              <div className="flex items-center gap-2 text-xs font-medium text-sky-400">
+                <Building2 className="w-4 h-4 shrink-0" />
+                <span>Echo F/S · Profil Karyawan</span>
+              </div>
+              <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight leading-tight text-balance">
+                {isEditingProfile
+                  ? 'Perbarui Data Diri Anda'
+                  : 'Lengkapi Data Diri Sekali Saja'}
+              </h1>
+              <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+                Data profil Anda tersimpan di cloud dan perangkat ini sehingga Anda tidak perlu
+                mengisi ulang setiap pagi.
+              </p>
+              {user.email && (
+                <div className="pt-2 text-xs text-slate-400">
+                  Akun Google aktif:{' '}
+                  <span className="font-mono text-sky-300">{user.email}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-8 pt-6 border-t border-slate-800 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={handleFullLogout}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#112240] hover:bg-[#162C52] border border-slate-700 text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
+              >
+                Ganti Akun Google
+              </button>
+              {isEditingProfile && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditingProfile(false)}
+                  className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-white transition-colors cursor-pointer"
+                >
+                  Batal
+                </button>
+              )}
+            </div>
+          </div>
+
           <div className="lg:col-span-7 bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 sm:p-8">
             <h2 className="text-xl font-bold text-white mb-1">Data Diri Karyawan</h2>
             <p className="text-sm text-slate-400 mb-6">
               Lengkapi identitas berikut sebelum memindai QR Code meeting.
             </p>
 
-            <form onSubmit={handleLoginSubmit} className="space-y-4">
+            <form onSubmit={handleProfileSubmit} className="space-y-4">
               <div>
                 <label
                   htmlFor="emp-nama"
@@ -349,6 +570,7 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
                   id="emp-nama"
                   type="text"
                   required
+                  maxLength={VALIDATION_LIMITS.MAX_NAME_LENGTH}
                   value={nama}
                   onChange={(e) => {
                     setNama(e.target.value);
@@ -370,6 +592,7 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
                   id="emp-departemen"
                   type="text"
                   required
+                  maxLength={VALIDATION_LIMITS.MAX_DEPT_LENGTH}
                   value={departemen}
                   onChange={(e) => {
                     setDepartemen(e.target.value);
@@ -391,6 +614,7 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
                   id="emp-jabatan"
                   type="text"
                   required
+                  maxLength={VALIDATION_LIMITS.MAX_ROLE_LENGTH}
                   value={jabatan}
                   onChange={(e) => {
                     setJabatan(e.target.value);
@@ -410,10 +634,11 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
               <div className="pt-2">
                 <button
                   type="submit"
-                  className="w-full min-h-[54px] px-6 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 active:scale-[0.99] text-slate-950 font-bold text-base flex items-center justify-center gap-2.5 transition-all cursor-pointer"
+                  disabled={savingProfile}
+                  className="w-full min-h-[54px] px-6 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 active:scale-[0.99] text-slate-950 font-bold text-base flex items-center justify-center gap-2.5 transition-all cursor-pointer"
                 >
                   <UserCheck className="w-5 h-5" />
-                  Simpan & Masuk
+                  <span>{savingProfile ? 'Menyimpan...' : 'Simpan & Masuk'}</span>
                 </button>
               </div>
             </form>
@@ -472,28 +697,36 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {!confirmLogout ? (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!showLogoutOptions ? (
             <button
               type="button"
-              onClick={() => setConfirmLogout(true)}
+              onClick={() => setShowLogoutOptions(true)}
               className="min-h-[44px] px-4 py-2 rounded-xl bg-[#112240] hover:bg-[#162C52] border border-slate-700/80 text-sm font-medium text-slate-200 flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <LogOut className="w-4 h-4 text-slate-400" />
               Ganti Akun / Logout
             </button>
           ) : (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={handleLogout}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white transition-colors whitespace-nowrap cursor-pointer"
+                onClick={handleEditProfileStart}
+                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sm font-medium text-sky-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
               >
-                Ya, Logout
+                <Edit3 className="w-3.5 h-3.5" />
+                Ubah Profil
               </button>
               <button
                 type="button"
-                onClick={() => setConfirmLogout(false)}
+                onClick={handleFullLogout}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Keluar Google
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowLogoutOptions(false)}
                 className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#112240] hover:bg-[#162C52] text-sm font-medium text-slate-300 transition-colors whitespace-nowrap cursor-pointer"
               >
                 Batal
@@ -505,13 +738,16 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
 
       {/* Main 2-Column Responsive Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left/Top Column: Meeting Card + Scan Button + Result */}
         <div className="lg:col-span-7 space-y-5">
           {/* Card Meeting */}
           <section className="bg-[#0B162C] border border-slate-800/90 rounded-2xl p-5 sm:p-6 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
               <div className="space-y-1">
-                <p className="text-xs font-medium text-sky-400">Jadwal Harian</p>
+                <p className="text-xs font-medium text-sky-400">
+                  Jadwal Harian
+                  {liveSession?.status === 'BERLANGSUNG' && ' · Meeting Sedang Berlangsung'}
+                  {liveSession?.status === 'SELESAI' && ' · Meeting Selesai'}
+                </p>
                 <h2 className="text-xl sm:text-2xl font-bold text-white">
                   Meeting Pagi 06.00 - 07.00
                 </h2>
@@ -539,7 +775,8 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
               <span className="mx-2 text-slate-600">|</span>
               Tutup: <span className="font-mono font-semibold text-rose-400">07.00</span>
               <span className="mx-2 text-slate-600">|</span>
-              Wi-Fi Wajib: <span className="font-mono font-semibold text-sky-300">{REQUIRED_WIFI_SSID}</span>
+              Wi-Fi Wajib:{' '}
+              <span className="font-mono font-semibold text-sky-300">{REQUIRED_WIFI_SSID}</span>
             </div>
 
             {/* Status Jendela Saat Ini */}
@@ -642,6 +879,7 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
             {/* Tombol Besar SCAN QR DI LAYAR */}
             <button
               type="button"
+              disabled={isSubmittingScan}
               onClick={() => {
                 if (!wifiEval.allowed) {
                   setScanFeedback({
@@ -661,7 +899,7 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ clockOverride, wifiM
               }`}
             >
               <QrCode className="w-6 h-6 shrink-0" />
-              <span>SCAN QR DI LAYAR</span>
+              <span>{isSubmittingScan ? 'MENYIMPAN ABSENSI...' : 'SCAN QR DI LAYAR'}</span>
             </button>
           </section>
 

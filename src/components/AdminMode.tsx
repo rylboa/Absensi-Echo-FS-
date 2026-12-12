@@ -1,53 +1,51 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Check,
   CheckCircle2,
   Copy,
   Download,
-  Eye,
-  EyeOff,
   Lock,
+  LogIn,
+  LogOut,
   Play,
   RotateCcw,
   Search,
+  ShieldAlert,
   SlidersHorizontal,
   Square,
   Trash2,
   Wifi,
 } from 'lucide-react';
+import { FirebaseAuthState } from '../hooks/useFirebaseAuth';
 import {
   AttendanceRecord,
-  ClockOverride,
-  MeetingSessionState,
+  LiveMeetingSession,
+  QR_REFRESH_SECONDS,
   REQUIRED_WIFI_SSID,
   WifiSimulationMode,
 } from '../types/attendance';
 import {
-  SYNC_CHANNEL_NAME,
-  clearDailyAttendance,
   exportAttendanceCsv,
   formatIndonesianDate,
   formatTimeHHMMSS,
   generateQrToken,
   getEffectiveNow,
   getTodayDateKey,
-  loadDailyAttendance,
-  loadMeetingState,
-  saveMeetingState,
+  sessionToClockOverride,
 } from '../utils/attendance';
+import {
+  createMeetingSession,
+  resetDailyAttendanceAdmin,
+  subscribeDailyAttendanceAdmin,
+  subscribeMeetingSession,
+  updateMeetingSession,
+} from '../utils/firestoreAttendance';
 
 interface AdminModeProps {
-  isAuthenticated: boolean;
-  onAuthenticate: () => void;
+  authState: FirebaseAuthState;
   onExitToEmployee: () => void;
-  clockOverride: ClockOverride | null;
-  onChangeClockOverride: (override: ClockOverride | null) => void;
-  wifiMode: WifiSimulationMode;
-  onChangeWifiMode: (mode: WifiSimulationMode) => void;
 }
-
-const QR_REFRESH_SECONDS = 5;
 
 const ADMIN_CLOCK_PRESETS: Array<{
   id: string;
@@ -77,43 +75,46 @@ const ADMIN_CLOCK_PRESETS: Array<{
   },
 ];
 
-export const AdminMode: React.FC<AdminModeProps> = ({
-  isAuthenticated,
-  onAuthenticate,
-  onExitToEmployee,
-  clockOverride,
-  onChangeClockOverride,
-  wifiMode,
-  onChangeWifiMode,
-}) => {
-  // Password gate
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [authError, setAuthError] = useState('');
+export const AdminMode: React.FC<AdminModeProps> = ({ authState, onExitToEmployee }) => {
+  const {
+    user,
+    authReady,
+    isAdmin,
+    adminChecked,
+    authError,
+    signingIn,
+    loginWithGoogle,
+    logoutGoogle,
+  } = authState;
 
-  // Clock & date
+  const [liveSession, setLiveSession] = useState<LiveMeetingSession | null>(null);
+  const [sessionInitialized, setSessionInitialized] = useState(false);
+
+  const clockOverride = useMemo(() => sessionToClockOverride(liveSession), [liveSession]);
+  const wifiMode = liveSession?.wifiMode ?? 'AUTO';
+
   const [now, setNow] = useState<Date>(() => getEffectiveNow(clockOverride));
   const todayKey = useMemo(() => getTodayDateKey(now), [now]);
 
-  // Meeting state & QR rotation
-  const [meetingState, setMeetingState] = useState<MeetingSessionState>(() =>
-    loadMeetingState(getTodayDateKey(getEffectiveNow(clockOverride)))
-  );
-  const [qrToken, setQrToken] = useState<string>(() =>
-    generateQrToken(getEffectiveNow(clockOverride))
-  );
+  const [qrToken, setQrToken] = useState<string>(() => generateQrToken(new Date()));
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [countdown, setCountdown] = useState<number>(QR_REFRESH_SECONDS);
 
-  // Attendance list & table controls
-  const [records, setRecords] = useState<AttendanceRecord[]>(() =>
-    loadDailyAttendance(getTodayDateKey(getEffectiveNow(clockOverride)))
-  );
+  const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'HADIR' | 'TERLAMBAT'>('ALL');
   const [confirmReset, setConfirmReset] = useState(false);
+  const [resettingData, setResettingData] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [customTimeInput, setCustomTimeInput] = useState('05:55');
+
+  const qrTokenRef = useRef(qrToken);
+  qrTokenRef.current = qrToken;
+  const clockOverrideRef = useRef(clockOverride);
+  clockOverrideRef.current = clockOverride;
+  const todayKeyRef = useRef(todayKey);
+  todayKeyRef.current = todayKey;
+  const creatingSessionRef = useRef(false);
 
   // Tick real-time clock every 1 second
   useEffect(() => {
@@ -124,51 +125,90 @@ export const AdminMode: React.FC<AdminModeProps> = ({
     return () => clearInterval(timer);
   }, [clockOverride]);
 
-  // Reload records & meeting state if date changes
+  // Subscribe to meeting_sessions/current when verified admin is active
+  const adminUid = user?.uid ?? '';
   useEffect(() => {
-    setRecords(loadDailyAttendance(todayKey));
-    setMeetingState(loadMeetingState(todayKey));
-  }, [todayKey]);
+    if (!authReady || !adminChecked || !isAdmin || !adminUid) return;
 
-  // Listen for cross-tab localStorage & BroadcastChannel updates
-  const refreshRecords = useCallback(() => {
-    setRecords(loadDailyAttendance(todayKey));
-  }, [todayKey]);
-
-  useEffect(() => {
-    const handleStorage = (e: StorageEvent) => {
-      if (!e.key || e.key.includes(todayKey)) {
-        refreshRecords();
+    const unsubscribe = subscribeMeetingSession((session) => {
+      if (!session) {
+        setLiveSession(null);
+        setSessionInitialized(true);
+        return;
       }
-    };
-    window.addEventListener('storage', handleStorage);
-
-    let channel: BroadcastChannel | null = null;
-    try {
-      if (typeof BroadcastChannel !== 'undefined') {
-        channel = new BroadcastChannel(SYNC_CHANNEL_NAME);
-        channel.onmessage = () => refreshRecords();
+      setLiveSession(session);
+      setSessionInitialized(true);
+      if (session.activeQrToken) {
+        setQrToken(session.activeQrToken);
       }
-    } catch {
-      // Ignore BroadcastChannel errors
-    }
+    });
 
-    return () => {
-      window.removeEventListener('storage', handleStorage);
-      channel?.close();
-    };
-  }, [refreshRecords, todayKey]);
+    return unsubscribe;
+  }, [authReady, adminChecked, isAdmin, adminUid]);
 
-  // QR 15-second rotation countdown (active unless Meeting is SELESAI)
+  // Bootstrap initial meeting_sessions/current doc once if missing
   useEffect(() => {
-    if (!isAuthenticated || meetingState.status === 'SELESAI') {
+    if (!authReady || !adminChecked || !isAdmin || !adminUid || !sessionInitialized) return;
+    if (liveSession !== null || creatingSessionRef.current) return;
+
+    creatingSessionRef.current = true;
+    const initialDate = getEffectiveNow(null);
+    const initialToken = generateQrToken(initialDate);
+
+    createMeetingSession({
+      sessionDate: getTodayDateKey(initialDate),
+      status: 'SIAP',
+      activeQrToken: initialToken,
+      previousQrToken: '',
+      qrUpdatedAtMs: Date.now(),
+      startedAt: '',
+      endedAt: '',
+      clockOverrideActive: false,
+      clockOverrideHours: 6,
+      clockOverrideMinutes: 0,
+      clockOverrideSeconds: 0,
+      clockOverrideSetAtMs: 0,
+      clockOverrideLabel: '',
+      wifiMode: 'AUTO',
+      updatedBy: adminUid,
+    })
+      .catch(() => {
+        // ErrorBoundary handles fatal errors; reset ref on transient failure
+      })
+      .finally(() => {
+        creatingSessionRef.current = false;
+      });
+  }, [authReady, adminChecked, isAdmin, adminUid, sessionInitialized, liveSession]);
+
+  // Subscribe to today's attendance records in real time
+  useEffect(() => {
+    if (!authReady || !adminChecked || !isAdmin || !adminUid) return;
+    const unsubscribe = subscribeDailyAttendanceAdmin(todayKey, (nextRecords) => {
+      setRecords(nextRecords);
+    });
+    return unsubscribe;
+  }, [authReady, adminChecked, isAdmin, adminUid, todayKey]);
+
+  // 5-second QR rotation countdown synced to Firestore
+  const meetingStatus = liveSession?.status ?? 'SIAP';
+  useEffect(() => {
+    if (!authReady || !isAdmin || !adminUid || !liveSession || meetingStatus === 'SELESAI') {
       return;
     }
 
     const timer = setInterval(() => {
       setCountdown((prev) => {
         if (prev <= 1) {
-          setQrToken(generateQrToken(getEffectiveNow(clockOverride)));
+          const effectiveNow = getEffectiveNow(clockOverrideRef.current);
+          const previousToken = qrTokenRef.current;
+          const nextToken = generateQrToken(effectiveNow);
+          setQrToken(nextToken);
+          void updateMeetingSession(adminUid, {
+            sessionDate: todayKeyRef.current,
+            activeQrToken: nextToken,
+            previousQrToken: previousToken,
+            qrUpdatedAtMs: Date.now(),
+          });
           return QR_REFRESH_SECONDS;
         }
         return prev - 1;
@@ -176,7 +216,7 @@ export const AdminMode: React.FC<AdminModeProps> = ({
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [isAuthenticated, meetingState.status, clockOverride]);
+  }, [authReady, isAdmin, adminUid, liveSession !== null, meetingStatus]);
 
   // Render crisp QR image whenever qrToken updates
   useEffect(() => {
@@ -202,44 +242,49 @@ export const AdminMode: React.FC<AdminModeProps> = ({
     };
   }, [qrToken]);
 
-  const handlePasswordSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (password === 'admin123') {
-      setAuthError('');
-      setPassword('');
-      onAuthenticate();
-    } else {
-      setAuthError('Password salah. Masukkan password admin yang benar.');
-    }
-  };
-
-  const handleStartMeeting = () => {
+  const handleStartMeeting = async () => {
+    if (!user) return;
     const current = getEffectiveNow(clockOverride);
-    const nextState: MeetingSessionState = {
+    const nextToken = generateQrToken(current);
+    const prevToken = qrTokenRef.current;
+    setQrToken(nextToken);
+    setCountdown(QR_REFRESH_SECONDS);
+
+    await updateMeetingSession(user.uid, {
+      sessionDate: getTodayDateKey(current),
       status: 'BERLANGSUNG',
       startedAt: formatTimeHHMMSS(current),
-    };
-    saveMeetingState(todayKey, nextState);
-    setMeetingState(nextState);
-    setQrToken(generateQrToken(current));
-    setCountdown(QR_REFRESH_SECONDS);
+      endedAt: '',
+      activeQrToken: nextToken,
+      previousQrToken: prevToken,
+      qrUpdatedAtMs: Date.now(),
+    });
   };
 
-  const handleFinishMeeting = () => {
+  const handleFinishMeeting = async () => {
+    if (!user) return;
     const current = getEffectiveNow(clockOverride);
-    const nextState: MeetingSessionState = {
+    await updateMeetingSession(user.uid, {
       status: 'SELESAI',
-      startedAt: meetingState.startedAt,
       endedAt: formatTimeHHMMSS(current),
-    };
-    saveMeetingState(todayKey, nextState);
-    setMeetingState(nextState);
+    });
   };
 
-  const handleManualRotateQr = () => {
-    setQrToken(generateQrToken(getEffectiveNow(clockOverride)));
+  const handleManualRotateQr = async () => {
+    if (!user) return;
+    const effectiveNow = getEffectiveNow(clockOverride);
+    const prevToken = qrTokenRef.current;
+    const nextToken = generateQrToken(effectiveNow);
+    setQrToken(nextToken);
     setCountdown(QR_REFRESH_SECONDS);
     setCopiedCode(false);
+
+    await updateMeetingSession(user.uid, {
+      sessionDate: todayKey,
+      activeQrToken: nextToken,
+      previousQrToken: prevToken,
+      qrUpdatedAtMs: Date.now(),
+    });
   };
 
   const handleCopyQrCode = async () => {
@@ -263,43 +308,73 @@ export const AdminMode: React.FC<AdminModeProps> = ({
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
-  const handleResetToday = () => {
-    clearDailyAttendance(todayKey);
-    setRecords([]);
-    setConfirmReset(false);
+  const handleResetToday = async () => {
+    setResettingData(true);
+    try {
+      await resetDailyAttendanceAdmin(todayKey);
+      setConfirmReset(false);
+    } finally {
+      setResettingData(false);
+    }
   };
 
-  const handleApplyPresetClock = (
+  const handleApplyPresetClock = async (
     preset: { hours: number; minutes: number; seconds: number; shortLabel: string } | null
   ) => {
+    if (!user) return;
     if (!preset) {
-      onChangeClockOverride(null);
+      const realNow = new Date();
+      await updateMeetingSession(user.uid, {
+        sessionDate: getTodayDateKey(realNow),
+        clockOverrideActive: false,
+        clockOverrideHours: 6,
+        clockOverrideMinutes: 0,
+        clockOverrideSeconds: 0,
+        clockOverrideSetAtMs: 0,
+        clockOverrideLabel: '',
+      });
       return;
     }
-    onChangeClockOverride({
-      hours: preset.hours,
-      minutes: preset.minutes,
-      seconds: preset.seconds,
-      setAtMs: Date.now(),
-      label: preset.shortLabel,
+
+    const simulated = new Date();
+    simulated.setHours(preset.hours, preset.minutes, preset.seconds, 0);
+    await updateMeetingSession(user.uid, {
+      sessionDate: getTodayDateKey(simulated),
+      clockOverrideActive: true,
+      clockOverrideHours: preset.hours,
+      clockOverrideMinutes: preset.minutes,
+      clockOverrideSeconds: preset.seconds,
+      clockOverrideSetAtMs: Date.now(),
+      clockOverrideLabel: preset.shortLabel,
     });
   };
 
-  const handleApplyCustomClock = (e: React.FormEvent) => {
+  const handleApplyCustomClock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user) return;
     const parts = customTimeInput.split(':');
     if (parts.length < 2) return;
     const h = Number(parts[0]);
     const m = Number(parts[1]);
     if (Number.isNaN(h) || Number.isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return;
     const label = `${String(h).padStart(2, '0')}.${String(m).padStart(2, '0')}`;
-    onChangeClockOverride({
-      hours: h,
-      minutes: m,
-      seconds: 0,
-      setAtMs: Date.now(),
-      label,
+    const simulated = new Date();
+    simulated.setHours(h, m, 0, 0);
+
+    await updateMeetingSession(user.uid, {
+      sessionDate: getTodayDateKey(simulated),
+      clockOverrideActive: true,
+      clockOverrideHours: h,
+      clockOverrideMinutes: m,
+      clockOverrideSeconds: 0,
+      clockOverrideSetAtMs: Date.now(),
+      clockOverrideLabel: label,
     });
+  };
+
+  const handleChangeWifiMode = async (mode: WifiSimulationMode) => {
+    if (!user) return;
+    await updateMeetingSession(user.uid, { wifiMode: mode });
   };
 
   const stats = useMemo(() => {
@@ -313,22 +388,31 @@ export const AdminMode: React.FC<AdminModeProps> = ({
   }, [records]);
 
   const filteredRecords = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const queryText = searchQuery.trim().toLowerCase();
     return records.filter((rec) => {
       const matchesStatus = statusFilter === 'ALL' || rec.status === statusFilter;
       const matchesSearch =
-        !query ||
-        rec.nama.toLowerCase().includes(query) ||
-        rec.departemen.toLowerCase().includes(query) ||
-        rec.jabatan.toLowerCase().includes(query);
+        !queryText ||
+        rec.nama.toLowerCase().includes(queryText) ||
+        rec.departemen.toLowerCase().includes(queryText) ||
+        rec.jabatan.toLowerCase().includes(queryText);
       return matchesStatus && matchesSearch;
     });
   }, [records, searchQuery, statusFilter]);
 
   // -------------------------
-  // PASSWORD GATE
+  // ADMIN AUTH GATE
   // -------------------------
-  if (!isAuthenticated) {
+  if (!authReady || !adminChecked) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-16 text-center space-y-3">
+        <div className="w-9 h-9 mx-auto rounded-full border-2 border-sky-400 border-t-transparent animate-spin" />
+        <p className="text-sm text-slate-300">Memverifikasi akses Dashboard Admin...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
     return (
       <div className="mx-auto max-w-md px-4 py-12 sm:py-16">
         <div className="bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 sm:p-8 space-y-6">
@@ -336,73 +420,81 @@ export const AdminMode: React.FC<AdminModeProps> = ({
             <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center">
               <Lock className="w-5 h-5 text-sky-400" />
             </div>
-            <h1 className="text-xl font-bold text-white pt-1">Mode Admin / Layar Meeting</h1>
+            <h1 className="text-xl font-bold text-white pt-1">
+              Dashboard Admin Web / Layar Meeting
+            </h1>
             <p className="text-sm text-slate-400 leading-relaxed">
-              Masukkan password admin untuk menampilkan QR Code meeting dan daftar hadir peserta.
+              Masuk dengan akun Google Admin untuk menampilkan QR Code 5 detik dan memantau absensi
+              semua HP karyawan secara realtime.
             </p>
           </div>
 
-          <form onSubmit={handlePasswordSubmit} className="space-y-4">
-            <div>
-              <label
-                htmlFor="admin-password"
-                className="block text-sm font-medium text-slate-200 mb-1.5"
-              >
-                Password Admin
-              </label>
-              <div className="relative">
-                <input
-                  id="admin-password"
-                  type={showPassword ? 'text' : 'password'}
-                  value={password}
-                  onChange={(e) => {
-                    setPassword(e.target.value);
-                    if (authError) setAuthError('');
-                  }}
-                  placeholder="Masukkan password"
-                  autoFocus
-                  className="w-full min-h-[48px] pl-4 pr-12 rounded-xl bg-[#060D1A] border border-slate-700 text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400 text-base"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg cursor-pointer"
-                  aria-label={showPassword ? 'Sembunyikan password' : 'Lihat password'}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
+          {authError && (
+            <p className="text-sm text-rose-400 font-medium" role="alert">
+              {authError}
+            </p>
+          )}
 
-            {authError && (
-              <p className="text-sm text-rose-400 font-medium" role="alert">
-                {authError}
-              </p>
-            )}
+          <div className="flex flex-col gap-2.5">
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={loginWithGoogle}
+              className="w-full min-h-[48px] px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>{signingIn ? 'Menghubungkan Google...' : 'Masuk dengan Google (Admin)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onExitToEmployee}
+              className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#112240] hover:bg-[#162C52] border border-slate-700 text-slate-300 font-medium text-sm transition-colors cursor-pointer"
+            >
+              Kembali ke Tampilan Karyawan
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
-            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-              <button
-                type="submit"
-                className="flex-1 min-h-[48px] px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Masuk Layar Admin
-              </button>
-              <button
-                type="button"
-                onClick={onExitToEmployee}
-                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-[#112240] hover:bg-[#162C52] border border-slate-700 text-slate-300 font-medium text-sm transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Kembali
-              </button>
-            </div>
-          </form>
+  if (!isAdmin) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-12 sm:py-16">
+        <div className="bg-[#0B162C] border border-rose-500/40 rounded-2xl p-6 sm:p-8 space-y-5">
+          <div className="w-11 h-11 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
+            <ShieldAlert className="w-5 h-5 text-rose-400" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-bold text-white">Akses Admin Ditolak</h1>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              Akun <span className="font-mono text-sky-300">{user.email}</span> tidak terdaftar
+              sebagai pengelola Dashboard Admin Web.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <button
+              type="button"
+              onClick={logoutGoogle}
+              className="flex-1 min-h-[46px] px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm transition-colors cursor-pointer"
+            >
+              Ganti Akun Google
+            </button>
+            <button
+              type="button"
+              onClick={onExitToEmployee}
+              className="min-h-[46px] px-4 py-2 rounded-xl bg-[#112240] hover:bg-[#162C52] border border-slate-700 text-slate-200 font-medium text-sm transition-colors cursor-pointer"
+            >
+              Mode Karyawan
+            </button>
+          </div>
         </div>
       </div>
     );
   }
 
   // -------------------------
-  // LAYAR MEETING ADMIN (PC)
+  // LAYAR MEETING ADMIN (WEB DASHBOARD)
   // -------------------------
   const progressPercent = (countdown / QR_REFRESH_SECONDS) * 100;
 
@@ -413,7 +505,7 @@ export const AdminMode: React.FC<AdminModeProps> = ({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-1.5">
             <div className="text-xs font-medium text-sky-400">
-              Layar Presentasi Meeting · {formatIndonesianDate(now)}
+              Web Dashboard Admin · {formatIndonesianDate(now)}
             </div>
             <h1 className="text-3xl sm:text-4xl font-bold text-white tracking-tight">
               Echo F/S - Meeting Pagi
@@ -430,7 +522,6 @@ export const AdminMode: React.FC<AdminModeProps> = ({
           </div>
 
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5 lg:gap-8">
-            {/* Jam Real-Time / Simulasi */}
             <div className="sm:text-right">
               <div className="text-xs text-slate-400">
                 {clockOverride ? (
@@ -446,36 +537,45 @@ export const AdminMode: React.FC<AdminModeProps> = ({
               </div>
             </div>
 
-            {/* Tombol Mulai & Selesai Meeting */}
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 onClick={handleStartMeeting}
-                disabled={meetingState.status === 'BERLANGSUNG'}
+                disabled={meetingStatus === 'BERLANGSUNG'}
                 className={`min-h-[48px] px-5 py-2.5 rounded-xl font-semibold text-sm flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  meetingState.status === 'BERLANGSUNG'
+                  meetingStatus === 'BERLANGSUNG'
                     ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 cursor-default'
                     : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
                 }`}
               >
                 <Play className="w-4 h-4 shrink-0" />
                 <span>
-                  {meetingState.status === 'BERLANGSUNG' ? 'Meeting Berlangsung' : 'Mulai Meeting'}
+                  {meetingStatus === 'BERLANGSUNG' ? 'Meeting Berlangsung' : 'Mulai Meeting'}
                 </span>
               </button>
 
               <button
                 type="button"
                 onClick={handleFinishMeeting}
-                disabled={meetingState.status === 'SELESAI'}
+                disabled={meetingStatus === 'SELESAI'}
                 className={`min-h-[48px] px-5 py-2.5 rounded-xl font-semibold text-sm flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  meetingState.status === 'SELESAI'
+                  meetingStatus === 'SELESAI'
                     ? 'bg-slate-800 border border-slate-700 text-slate-400 cursor-default'
                     : 'bg-[#112240] hover:bg-rose-600 border border-slate-700 hover:border-rose-500 text-slate-200 hover:text-white'
                 }`}
               >
                 <Square className="w-4 h-4 shrink-0" />
                 <span>Selesai Meeting</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={logoutGoogle}
+                title={`Keluar (${user.email ?? 'Admin'})`}
+                className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-[#060D1A] hover:bg-[#112240] border border-slate-800 text-slate-400 hover:text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+                <span>Keluar</span>
               </button>
             </div>
           </div>
@@ -484,26 +584,25 @@ export const AdminMode: React.FC<AdminModeProps> = ({
 
       {/* Center Stage: QR Code Besar di Tengah + Statistik */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Large QR Display */}
         <div className="lg:col-span-7 bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 sm:p-8 flex flex-col items-center justify-center text-center space-y-5">
           <div className="space-y-1">
             <h2 className="text-lg sm:text-xl font-bold text-white">
               Scan QR Code untuk Absensi
             </h2>
             <p className="text-sm text-slate-400">
-              {meetingState.status === 'SELESAI'
+              {meetingStatus === 'SELESAI'
                 ? 'Sesi meeting telah ditutup oleh Admin.'
-                : 'Gunakan menu Scan QR di HP karyawan. Kode diperbarui otomatis setiap 5 detik.'}
+                : 'Gunakan aplikasi Android / web HP karyawan. Kode diperbarui realtime setiap 5 detik.'}
             </p>
           </div>
 
-          {meetingState.status === 'SELESAI' ? (
+          {meetingStatus === 'SELESAI' ? (
             <div className="w-64 h-64 sm:w-80 sm:h-80 rounded-2xl bg-[#060D1A] border border-slate-800 flex flex-col items-center justify-center p-6 space-y-3">
               <CheckCircle2 className="w-12 h-12 text-emerald-400" />
               <div className="text-xl font-bold text-white">Meeting Selesai</div>
               <p className="text-xs text-slate-400">
                 Selesai pada pukul{' '}
-                <span className="font-mono text-slate-200">{meetingState.endedAt ?? '-'}</span>
+                <span className="font-mono text-slate-200">{liveSession?.endedAt || '-'}</span>
               </p>
               <button
                 type="button"
@@ -515,7 +614,6 @@ export const AdminMode: React.FC<AdminModeProps> = ({
             </div>
           ) : (
             <>
-              {/* High-Contrast White QR Container for Long-Distance Scanning */}
               <div className="p-4 sm:p-5 bg-white rounded-2xl shadow-xl">
                 {qrDataUrl ? (
                   <img
@@ -528,7 +626,6 @@ export const AdminMode: React.FC<AdminModeProps> = ({
                 )}
               </div>
 
-              {/* Token + Countdown 15 Detik */}
               <div className="w-full max-w-sm space-y-3">
                 <div className="flex items-center justify-between text-sm">
                   <span className="font-mono font-semibold text-sky-300 tracking-wide">
@@ -539,7 +636,6 @@ export const AdminMode: React.FC<AdminModeProps> = ({
                   </span>
                 </div>
 
-                {/* Progress Bar */}
                 <div className="w-full h-2 rounded-full bg-[#060D1A] overflow-hidden border border-slate-800">
                   <div
                     className="h-full bg-sky-400 transition-all duration-500 ease-linear"
@@ -586,12 +682,11 @@ export const AdminMode: React.FC<AdminModeProps> = ({
 
         {/* Right Side: Statistik & Aksi Data */}
         <div className="lg:col-span-5 flex flex-col justify-between gap-6">
-          {/* Statistik 3 Angka */}
           <div className="bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 space-y-5">
             <div>
-              <h2 className="text-lg font-bold text-white">Statistik Kehadiran Hari Ini</h2>
+              <h2 className="text-lg font-bold text-white">Statistik Kehadiran Realtime</h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Tersimpan otomatis di penyimpanan lokal hari ini ({todayKey})
+                Tersinkronisasi otomatis via Firebase ({todayKey})
               </p>
             </div>
 
@@ -619,7 +714,6 @@ export const AdminMode: React.FC<AdminModeProps> = ({
             </div>
           </div>
 
-          {/* Info Sesi & Tombol Export / Reset */}
           <div className="bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 space-y-4">
             <div className="space-y-1">
               <h3 className="text-base font-bold text-white">Kelola Data Kehadiran</h3>
@@ -660,15 +754,16 @@ export const AdminMode: React.FC<AdminModeProps> = ({
               ) : (
                 <div className="p-3.5 rounded-xl bg-rose-950/35 border border-rose-500/40 space-y-2.5">
                   <p className="text-xs text-rose-200 font-medium">
-                    Hapus seluruh data absensi hari ini ({records.length} peserta)?
+                    Hapus seluruh data absensi hari ini ({records.length} peserta) dari Firebase?
                   </p>
                   <div className="flex gap-2">
                     <button
                       type="button"
+                      disabled={resettingData}
                       onClick={handleResetToday}
-                      className="flex-1 min-h-[42px] px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors cursor-pointer"
+                      className="flex-1 min-h-[42px] px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
                     >
-                      Ya, Hapus Data
+                      {resettingData ? 'Menghapus...' : 'Ya, Hapus Data'}
                     </button>
                     <button
                       type="button"
@@ -683,7 +778,7 @@ export const AdminMode: React.FC<AdminModeProps> = ({
             </div>
           </div>
 
-          {/* Simulasi Jam Admin (Pekerja Mengikuti Jam Admin) */}
+          {/* Simulasi Jam Admin & Syarat Wi-Fi (Sinkron Realtime ke Semua HP) */}
           <div className="bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-1">
@@ -692,7 +787,7 @@ export const AdminMode: React.FC<AdminModeProps> = ({
                   <h3 className="text-base font-bold text-white">Simulasi Jam Meeting</h3>
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Jam pada Mode Karyawan otomatis mengikuti jam yang diatur di sini.
+                  Jam pada seluruh HP karyawan otomatis mengikuti pengaturan ini secara realtime.
                 </p>
               </div>
               {clockOverride && (
@@ -764,7 +859,7 @@ export const AdminMode: React.FC<AdminModeProps> = ({
               <div className="flex flex-wrap gap-2">
                 {(
                   [
-                    { id: 'AUTO', label: 'Otomatis (Browser)' },
+                    { id: 'AUTO', label: 'Otomatis (Perangkat)' },
                     { id: 'CONNECTED_ONWJ', label: `Simulasi ${REQUIRED_WIFI_SSID}` },
                     { id: 'WRONG_WIFI', label: 'Simulasi Bukan ONWJ' },
                   ] as const
@@ -772,7 +867,7 @@ export const AdminMode: React.FC<AdminModeProps> = ({
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => onChangeWifiMode(opt.id)}
+                    onClick={() => handleChangeWifiMode(opt.id)}
                     className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
                       wifiMode === opt.id
                         ? 'bg-sky-500/20 border-sky-400 text-sky-200'
@@ -794,12 +889,11 @@ export const AdminMode: React.FC<AdminModeProps> = ({
           <div>
             <h2 className="text-lg font-bold text-white">Daftar Hadir Meeting Pagi</h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Menampilkan {filteredRecords.length} dari {records.length} peserta hari ini
+              Menampilkan {filteredRecords.length} dari {records.length} peserta hari ini (realtime)
             </p>
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-            {/* Segmented Filter */}
             <div className="flex items-center gap-1 p-1 bg-[#060D1A] border border-slate-800 rounded-xl">
               {(['ALL', 'HADIR', 'TERLAMBAT'] as const).map((statusKey) => (
                 <button
@@ -817,7 +911,6 @@ export const AdminMode: React.FC<AdminModeProps> = ({
               ))}
             </div>
 
-            {/* Search */}
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
@@ -837,7 +930,7 @@ export const AdminMode: React.FC<AdminModeProps> = ({
               Belum ada peserta yang melakukan absensi hari ini
             </p>
             <p className="text-sm text-slate-400 max-w-md mx-auto">
-              Minta karyawan membuka Mode Karyawan di HP mereka dan memindai QR Code di atas.
+              Minta karyawan membuka aplikasi di HP mereka dan memindai QR Code di atas.
             </p>
           </div>
         ) : filteredRecords.length === 0 ? (
@@ -867,9 +960,7 @@ export const AdminMode: React.FC<AdminModeProps> = ({
                     <td className="py-3.5 px-5 font-mono tabular-nums text-slate-200 whitespace-nowrap">
                       {rec.jam}
                     </td>
-                    <td className="py-3.5 px-5 font-semibold text-white">
-                      {rec.nama}
-                    </td>
+                    <td className="py-3.5 px-5 font-semibold text-white">{rec.nama}</td>
                     <td className="py-3.5 px-5 text-slate-300">{rec.departemen}</td>
                     <td className="py-3.5 px-5 text-slate-300">{rec.jabatan}</td>
                     <td className="py-3.5 px-5 text-right whitespace-nowrap">

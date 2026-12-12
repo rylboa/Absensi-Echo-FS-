@@ -4,12 +4,14 @@ import {
   User,
   getAuth,
   getRedirectResult,
+  signInAnonymously,
   signInWithPopup,
   signInWithRedirect,
   signOut,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { isNativeAndroidApp } from './utils/nativeWifi';
 
 const app = initializeApp(firebaseConfig);
 
@@ -19,6 +21,8 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'rylboa@gmail.com';
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_AUTH_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
 export enum OperationType {
   CREATE = 'create',
@@ -94,14 +98,20 @@ export async function signInWithGoogle(): Promise<User | null> {
   } catch (error) {
     const code = (error as { code?: string })?.code ?? '';
     if (
-      code === 'auth/popup-blocked' ||
-      code === 'auth/operation-not-supported-in-this-environment'
+      !isNativeAndroidApp() &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment')
     ) {
       await signInWithRedirect(auth, googleProvider);
       return null;
     }
     throw error;
   }
+}
+
+export async function signInEmployeeAnonymously(): Promise<User> {
+  const result = await signInAnonymously(auth);
+  return result.user;
 }
 
 export async function signOutFirebase(): Promise<void> {

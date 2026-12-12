@@ -5,15 +5,18 @@ import {
   CheckCircle2,
   Clock,
   Edit3,
+  ExternalLink,
   History,
   LogIn,
   LogOut,
   QrCode,
+  RefreshCw,
   UserCheck,
   Wifi,
   WifiOff,
   XCircle,
 } from 'lucide-react';
+import { FIREBASE_AUTH_PROVIDERS_URL } from '../firebase';
 import { FirebaseAuthState } from '../hooks/useFirebaseAuth';
 import {
   AttendanceRecord,
@@ -58,7 +61,16 @@ interface EmployeeModeProps {
 }
 
 export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
-  const { user, authReady, authError, signingIn, loginWithGoogle, logoutGoogle } = authState;
+  const {
+    user,
+    authReady,
+    authError,
+    needsAnonymousSetup,
+    signingIn,
+    loginWithGoogle,
+    loginAnonymously,
+    logoutGoogle,
+  } = authState;
 
   const [profile, setProfile] = useState<EmployeeProfile | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
@@ -418,7 +430,7 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
   // -------------------------
   // LOADING STATE
   // -------------------------
-  if (!authReady || (user && !profileLoaded && !profile)) {
+  if (!authReady || (signingIn && !user) || (user && !profileLoaded && !profile)) {
     return (
       <div className="mx-auto max-w-md px-4 py-16 text-center space-y-3">
         <div className="w-9 h-9 mx-auto rounded-full border-2 border-sky-400 border-t-transparent animate-spin" />
@@ -428,9 +440,65 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
   }
 
   // -------------------------
-  // GOOGLE SIGN-IN GATE (KARYAWAN)
+  // AUTH GATE (ANDROID APK AUTO-ANONYMOUS / WEB GOOGLE)
   // -------------------------
   if (!user) {
+    if (isNative) {
+      return (
+        <div className="mx-auto max-w-md px-4 py-10 sm:py-14">
+          <div className="bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 sm:p-7 space-y-5">
+            <div className="w-11 h-11 rounded-xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center">
+              <AlertTriangle className="w-5 h-5 text-orange-400" />
+            </div>
+
+            {needsAnonymousSetup ? (
+              <div className="space-y-3">
+                <h1 className="text-xl font-bold text-white">
+                  Aktifkan Login Perangkat di Firebase
+                </h1>
+                <p className="text-sm text-slate-300 leading-relaxed">
+                  Aplikasi Android menggunakan sesi perangkat otomatis (tanpa perlu login Google di
+                  WebView). Agar bisa terhubung realtime, aktifkan provider{' '}
+                  <strong className="text-white">Anonymous</strong> satu kali di Firebase Console:
+                </p>
+                <ol className="text-xs sm:text-sm text-slate-300 space-y-1.5 list-decimal list-inside bg-[#060D1A] border border-slate-800 rounded-xl p-3.5">
+                  <li>Buka Firebase Console &rarr; Authentication &rarr; Sign-in method</li>
+                  <li>Pilih <span className="font-semibold text-sky-300">Anonymous</span></li>
+                  <li>Aktifkan tombol <span className="font-semibold text-emerald-300">Enable</span> lalu klik Save</li>
+                </ol>
+                <a
+                  href={FIREBASE_AUTH_PROVIDERS_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#112240] hover:bg-[#162C52] border border-slate-700 text-sky-300 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  <span>Buka Firebase Sign-in Method</span>
+                  <ExternalLink className="w-4 h-4 shrink-0" />
+                </a>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <h1 className="text-xl font-bold text-white">Koneksi Server Tertunda</h1>
+                <p className="text-sm text-slate-300 leading-relaxed">
+                  {authError || 'Pastikan perangkat terhubung ke internet lalu coba hubungkan ulang.'}
+                </p>
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={loginAnonymously}
+              className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${signingIn ? 'animate-spin' : ''}`} />
+              <span>{signingIn ? 'Menghubungkan...' : 'Coba Hubungkan Ulang'}</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="mx-auto max-w-5xl px-4 sm:px-6 py-6 sm:py-10">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
@@ -444,8 +512,8 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
                 Masuk untuk Absensi Meeting Pagi
               </h1>
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-                Masuk menggunakan akun Google Anda agar data absensi tersinkronisasi secara
-                realtime ke layar Admin dan riwayat kehadiran Anda tetap aman.
+                Masuk agar data absensi tersinkronisasi secara realtime ke layar Admin dan riwayat
+                kehadiran Anda tetap aman.
               </p>
             </div>
 
@@ -472,12 +540,11 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
             </div>
           </div>
 
-          <div className="lg:col-span-6 bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 sm:p-8 flex flex-col justify-center space-y-6">
+          <div className="lg:col-span-6 bg-[#0B162C] border border-slate-800/90 rounded-2xl p-6 sm:p-8 flex flex-col justify-center space-y-5">
             <div className="space-y-2">
               <h2 className="text-xl font-bold text-white">Autentikasi Karyawan</h2>
               <p className="text-sm text-slate-400 leading-relaxed">
-                Login Google hanya dilakukan sekali di HP ini sebelum mengisi Nama, Departemen, dan
-                Jabatan Anda.
+                Login hanya dilakukan sekali sebelum mengisi Nama, Departemen, dan Jabatan Anda.
               </p>
             </div>
 
@@ -487,15 +554,27 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
               </p>
             )}
 
-            <button
-              type="button"
-              disabled={signingIn}
-              onClick={loginWithGoogle}
-              className="w-full min-h-[54px] px-6 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 font-bold text-base flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
-            >
-              <LogIn className="w-5 h-5" />
-              <span>{signingIn ? 'Menghubungkan Google...' : 'Masuk dengan Google'}</span>
-            </button>
+            <div className="space-y-3">
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={loginWithGoogle}
+                className="w-full min-h-[54px] px-6 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 font-bold text-base flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <LogIn className="w-5 h-5" />
+                <span>{signingIn ? 'Menghubungkan...' : 'Masuk dengan Google'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={loginAnonymously}
+                className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#112240] hover:bg-[#162C52] disabled:opacity-60 border border-slate-700 text-slate-200 font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <UserCheck className="w-4 h-4 text-sky-400" />
+                <span>Masuk Cepat Tanpa Akun Google</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -533,13 +612,15 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
             </div>
 
             <div className="mt-8 pt-6 border-t border-slate-800 flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={handleFullLogout}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#112240] hover:bg-[#162C52] border border-slate-700 text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
-              >
-                Ganti Akun Google
-              </button>
+              {!user.isAnonymous && (
+                <button
+                  type="button"
+                  onClick={handleFullLogout}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#112240] hover:bg-[#162C52] border border-slate-700 text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
+                >
+                  Ganti Akun Google
+                </button>
+              )}
               {isEditingProfile && (
                 <button
                   type="button"
@@ -717,13 +798,15 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
                 <Edit3 className="w-3.5 h-3.5" />
                 Ubah Profil
               </button>
-              <button
-                type="button"
-                onClick={handleFullLogout}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Keluar Google
-              </button>
+              {!user.isAnonymous && (
+                <button
+                  type="button"
+                  onClick={handleFullLogout}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Keluar Google
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowLogoutOptions(false)}

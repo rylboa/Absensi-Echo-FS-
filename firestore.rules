@@ -30,7 +30,7 @@ service cloud.firestore {
     }
 
     function isOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function isBootstrappedAdmin() {
@@ -167,7 +167,7 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------
-    // Admins Collection
+    // Admins Collection (Strictly Verified Google Admins)
     // ---------------------------------------------------------
     match /admins/{adminId} {
       allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
@@ -179,10 +179,10 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------
-    // Employees Collection (PII isolated per user)
+    // Employees Collection (Supports Google Auth & Anonymous APK Auth)
     // ---------------------------------------------------------
     match /employees/{userId} {
-      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if false;
       allow create: if isOwner(userId) && isValidId(userId) &&
         isValidEmployee(incoming(), userId) &&
@@ -195,14 +195,14 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'departemen', 'jabatan', 'updatedAt']);
-      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
     // ---------------------------------------------------------
     // Meeting Sessions Collection (Live config doc: current)
     // ---------------------------------------------------------
     match /meeting_sessions/{sessionId} {
-      allow get: if isVerifiedUser() && isValidId(sessionId) && sessionId == 'current';
+      allow get: if isSignedIn() && isValidId(sessionId) && sessionId == 'current';
       allow list: if false;
       allow create: if isAdmin() && isValidId(sessionId) && sessionId == 'current' &&
         isValidMeetingSession(incoming()) &&
@@ -237,11 +237,11 @@ service cloud.firestore {
     // Attendance Collection (Keyed by {tanggal}_{uid})
     // ---------------------------------------------------------
     match /attendance/{recordId} {
-      allow get: if isVerifiedUser() && isValidId(recordId) &&
+      allow get: if isSignedIn() && isValidId(recordId) &&
         (isAdmin() || existing().uid == request.auth.uid);
-      allow list: if isVerifiedUser() &&
+      allow list: if isSignedIn() &&
         (isAdmin() || existing().uid == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidId(recordId) &&
+      allow create: if isSignedIn() && isValidId(recordId) &&
         isValidAttendanceRecord(incoming()) &&
         incoming().uid == request.auth.uid &&
         recordId == (incoming().tanggal + '_' + request.auth.uid) &&

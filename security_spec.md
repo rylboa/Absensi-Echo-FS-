@@ -3,8 +3,8 @@
 ## Phase 0: Data Invariants & Master Source of Truth
 
 1. **Identity & Authentication Invariant**:
-   - Every write and private read requires an authenticated user with a verified Google email (`request.auth != null && request.auth.token.email_verified == true`).
-   - Admin privileges derive strictly from `/admins/{uid}` existence or the bootstrapped runtime admin email (`rylboa@gmail.com`) with `email_verified == true`. Client-supplied role fields or custom claims are never trusted.
+   - Every employee read/write requires an authenticated Firebase session (`request.auth != null`), supporting verified Google accounts on Web and Firebase Anonymous Auth on the Android APK.
+   - Admin privileges strictly require a verified Google email (`request.auth != null && request.auth.token.email_verified == true`) and derive exclusively from `/admins/{uid}` existence or the bootstrapped runtime admin email (`rylboa@gmail.com`). Anonymous accounts or unverified emails can never acquire admin access.
 2. **Employee Profile Isolation Invariant**:
    - `employees/{userId}` can only be read, created, or updated by `request.auth.uid == userId` (or read/deleted by `isAdmin()`).
    - `list` on `employees` is completely forbidden to prevent cross-employee PII scraping.

@@ -1,0 +1,6 @@
+{
+  "name": "Echo F/S Absensi",
+  "description": "Aplikasi absensi Meeting Pagi Echo F/S dengan mode scan QR karyawan dan layar meeting admin.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

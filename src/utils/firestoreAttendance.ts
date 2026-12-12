@@ -270,6 +270,16 @@ export function subscribeDailyAttendanceAdmin(
   );
 }
 
+function hashProfileIdentity(nama: string, departemen: string): string {
+  const key = `${nama.trim().toLowerCase()}|${departemen.trim().toLowerCase()}`;
+  let h1 = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) {
+    h1 ^= key.charCodeAt(i);
+    h1 = Math.imul(h1, 0x01000193);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0');
+}
+
 export async function submitEmployeeAttendanceToFirestore(
   uid: string,
   record: {
@@ -283,11 +293,25 @@ export async function submitEmployeeAttendanceToFirestore(
     timestampMs: number;
   }
 ): Promise<{ created: boolean; record: AttendanceRecord }> {
-  const recordId = `${record.tanggal}_${uid}`;
+  const profileHash = hashProfileIdentity(record.nama, record.departemen);
+  const recordId = `${record.tanggal}_${uid}_${profileHash}`;
   const path = `${ATTENDANCE_COLLECTION}/${recordId}`;
   const docRef = doc(db, ATTENDANCE_COLLECTION, recordId);
 
   try {
+    const empRef = doc(db, EMPLOYEES_COLLECTION, uid);
+    const empSnap = await getDoc(empRef);
+    if (!empSnap.exists()) {
+      await setDoc(empRef, {
+        uid,
+        nama: sanitizeField(record.nama, VALIDATION_LIMITS.MAX_NAME_LENGTH),
+        departemen: sanitizeField(record.departemen, VALIDATION_LIMITS.MAX_DEPT_LENGTH),
+        jabatan: sanitizeField(record.jabatan, VALIDATION_LIMITS.MAX_ROLE_LENGTH),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
     const existingSnap = await getDoc(docRef);
     if (existingSnap.exists()) {
       return {

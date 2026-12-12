@@ -237,14 +237,29 @@ service cloud.firestore {
     // Attendance Collection (Keyed by {tanggal}_{uid})
     // ---------------------------------------------------------
     match /attendance/{recordId} {
-      allow get: if isSignedIn() && isValidId(recordId) &&
-        (isAdmin() || existing().uid == request.auth.uid);
+      allow get: if isSignedIn() && isValidId(recordId) && (
+        isAdmin() ||
+        (resource == null &&
+          recordId.size() >= (11 + request.auth.uid.size()) &&
+          recordId[10:11] == '_' &&
+          recordId[11:(11 + request.auth.uid.size())] == request.auth.uid &&
+          (recordId.size() == (11 + request.auth.uid.size()) ||
+            (recordId.size() > (12 + request.auth.uid.size()) &&
+             recordId[(11 + request.auth.uid.size()):(12 + request.auth.uid.size())] == '_'))) ||
+        (resource != null && existing().uid == request.auth.uid)
+      );
       allow list: if isSignedIn() &&
         (isAdmin() || existing().uid == request.auth.uid);
       allow create: if isSignedIn() && isValidId(recordId) &&
         isValidAttendanceRecord(incoming()) &&
         incoming().uid == request.auth.uid &&
-        recordId == (incoming().tanggal + '_' + request.auth.uid) &&
+        recordId.size() >= (11 + request.auth.uid.size()) &&
+        recordId[0:10] == incoming().tanggal &&
+        recordId[10:11] == '_' &&
+        recordId[11:(11 + request.auth.uid.size())] == request.auth.uid &&
+        (recordId.size() == (11 + request.auth.uid.size()) ||
+          (recordId.size() > (12 + request.auth.uid.size()) &&
+           recordId[(11 + request.auth.uid.size()):(12 + request.auth.uid.size())] == '_')) &&
         incoming().createdAt == request.time &&
         exists(/databases/$(database)/documents/employees/$(request.auth.uid));
       allow update: if isAdmin() && isValidId(recordId) &&

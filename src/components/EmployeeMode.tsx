@@ -234,10 +234,24 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
 
   const todayRecord = useMemo(() => {
     if (!profile) return null;
-    if (latestResult && latestResult.tanggal === todayKey) {
+    const normNama = profile.nama.trim().toLowerCase();
+    const normDept = profile.departemen.trim().toLowerCase();
+    if (
+      latestResult &&
+      latestResult.tanggal === todayKey &&
+      latestResult.nama.trim().toLowerCase() === normNama &&
+      latestResult.departemen.trim().toLowerCase() === normDept
+    ) {
       return latestResult;
     }
-    return history.find((item) => item.tanggal === todayKey) ?? null;
+    return (
+      history.find(
+        (item) =>
+          item.tanggal === todayKey &&
+          item.nama.trim().toLowerCase() === normNama &&
+          item.departemen.trim().toLowerCase() === normDept
+      ) ?? null
+    );
   }, [history, latestResult, profile, todayKey]);
 
   const handleProfileSubmit = async (e: React.FormEvent) => {
@@ -264,6 +278,7 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
       saveCachedEmployeeProfile(user.uid, saved);
       setProfile(saved);
       setIsEditingProfile(false);
+      setLatestResult(null);
       setScanFeedback(null);
     } catch {
       setLoginError('Gagal menyimpan data ke database. Periksa koneksi internet dan coba lagi.');
@@ -381,8 +396,13 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
       return;
     }
 
-    // 4. Cegah duplikasi absen hari yang sama
-    const existingToday = history.find((item) => item.tanggal === currentDateKey);
+    // 4. Cegah duplikasi absen hari yang sama untuk nama & departemen yang sama
+    const existingToday = history.find(
+      (item) =>
+        item.tanggal === currentDateKey &&
+        item.nama.trim().toLowerCase() === profile.nama.trim().toLowerCase() &&
+        item.departemen.trim().toLowerCase() === profile.departemen.trim().toLowerCase()
+    );
     if (existingToday) {
       setLatestResult(existingToday);
       setScanFeedback({
@@ -416,11 +436,22 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
       } else {
         setScanFeedback(null);
       }
-    } catch {
+    } catch (err) {
+      let detail = 'Periksa koneksi internet/Wi-Fi dan coba scan ulang.';
+      try {
+        const parsed = JSON.parse(err instanceof Error ? err.message : '') as { error?: string };
+        if (parsed.error) {
+          detail = parsed.error;
+        }
+      } catch {
+        if (err instanceof Error && err.message) {
+          detail = err.message;
+        }
+      }
       setScanFeedback({
         type: 'error',
         title: 'Gagal Mengirim Absensi',
-        message: 'Tidak dapat menyimpan absensi ke server. Periksa koneksi Wi-Fi dan coba scan ulang.',
+        message: `Tidak dapat menyimpan absensi ke server (${detail}).`,
       });
     } finally {
       setIsSubmittingScan(false);
@@ -612,15 +643,13 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
             </div>
 
             <div className="mt-8 pt-6 border-t border-slate-800 flex items-center justify-between gap-3">
-              {!user.isAnonymous && (
-                <button
-                  type="button"
-                  onClick={handleFullLogout}
-                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#112240] hover:bg-[#162C52] border border-slate-700 text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
-                >
-                  Ganti Akun Google
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleFullLogout}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#112240] hover:bg-[#162C52] border border-slate-700 text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
+              >
+                {user.isAnonymous ? 'Ganti Akun Baru' : 'Ganti Akun Google'}
+              </button>
               {isEditingProfile && (
                 <button
                   type="button"
@@ -798,15 +827,13 @@ export const EmployeeMode: React.FC<EmployeeModeProps> = ({ authState }) => {
                 <Edit3 className="w-3.5 h-3.5" />
                 Ubah Profil
               </button>
-              {!user.isAnonymous && (
-                <button
-                  type="button"
-                  onClick={handleFullLogout}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  Keluar Google
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleFullLogout}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {user.isAnonymous ? 'Ganti Akun' : 'Keluar Google'}
+              </button>
               <button
                 type="button"
                 onClick={() => setShowLogoutOptions(false)}

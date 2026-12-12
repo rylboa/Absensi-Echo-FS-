@@ -33,7 +33,7 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           fi
 
-      run: npm install --legacy-peer-deps
+      - run: npm install --legacy-peer-deps
 
       - name: Build Android Employee web assets
         run: npm run build:android

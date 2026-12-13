@@ -1,4 +1,4 @@
-"main": "electron/main.js",
+{"main": "electron/main.js",
 "build": {
   "appId": "com.echofs.absensi",
   "files": ["dist/**/*", "electron/**/*"]

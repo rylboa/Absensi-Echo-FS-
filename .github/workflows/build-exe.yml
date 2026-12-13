@@ -1,4 +1,4 @@
-name: Build EXE
+name: Build EXE Windows
 
 on:
   push:
@@ -10,13 +10,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-node@v4
         with:
-          python-version: '3.11'
-      - run: pip install pyinstaller
-      - run: pip install -r requirements.txt
-      - run: pyinstaller --onefile --windowed main.py
+          node-version: 20
+          cache: 'npm'
+      - run: npm install
+      - run: npm run build
+      - run: npx electron-builder --win --publish never
       - uses: actions/upload-artifact@v4
         with:
-          name: MyApp-EXE
+          name: EchoAbsensi-EXE
           path: dist/*.exe

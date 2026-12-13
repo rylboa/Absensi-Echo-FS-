@@ -1,10 +1,8 @@
 name: Build EXE Windows
-
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
-
 jobs:
   build:
     runs-on: windows-latest
@@ -14,6 +12,7 @@ jobs:
         with:
           node-version: 20
       - run: npm install --legacy-peer-deps
+      - run: npm install --save-dev electron electron-builder --legacy-peer-deps
       - run: npm run build
       - run: npx electron-builder --win --publish never
       - uses: actions/upload-artifact@v4
